@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Google Docs</title>
+    <link rel="icon" type="image/x-icon" href="https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico" />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <link rel="preconnect" href="https://fastly.jsdelivr.net" crossorigin />
+    <link rel="preconnect" href="https://rawcdn.githack.com" crossorigin />
+    <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin />
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: #0b0d14;
+        color: #f4f4f5;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #unity-container {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        background: #000;
+      }
+      #unity-canvas {
+        position: fixed;
+        inset: 0;
+        width: 100vw !important;
+        height: 100vh !important;
+        display: block;
+        background: #000;
+        outline: none;
+        touch-action: none;
+      }
+      #loading-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: #0b0d14;
+        z-index: 20;
+      }
+      #loading-title {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+      }
+      #loading-bar {
+        width: 260px;
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+      #loading-fill {
+        width: 0%;
+        height: 100%;
+        background: linear-gradient(90deg, #3b82f6, #60a5fa);
+        transition: width 0.12s linear;
+      }
+      #loading-status {
+        font-size: 12px;
+        color: #a1a1aa;
+      }
+      #unity-warning {
+        position: fixed;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 30;
+        display: none;
+        max-width: 90vw;
+        font-size: 12px;
+        color: #fff;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      #controls {
+        position: fixed;
+        bottom: 10px;
+        right: 10px;
+        z-index: 2147483647;
+        display: flex;
+        gap: 6px;
+      }
+      #controls button {
+        background: rgba(18, 18, 22, 0.88);
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font: 700 11px system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        opacity: 0.65;
+      }
+      #controls button:hover {
+        opacity: 1;
+        background: #fff;
+        color: #111;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="unity-container">
+      <canvas id="unity-canvas" tabindex="-1"></canvas>
+    </div>
+
+    <div id="loading-overlay">
+      <div id="loading-title">Loading GWYF…</div>
+      <div id="loading-bar"><div id="loading-fill"></div></div>
+      <div id="loading-status">Connecting to mirror…</div>
+    </div>
+
+    <div id="unity-warning"></div>
+
+    <div id="controls">
+      <button id="fs-btn" type="button" style="display:none">Fullscreen</button>
+      <button id="ab-btn" type="button">about:blank</button>
+    </div>
+
+    <script>
+      // Force FMOD to fall back to ScriptProcessorNode on file:// or null-origin iframes
+      (function () {
+        if (location.origin === "null" || location.protocol === "file:") {
+          try {
+            window.AudioWorkletNode = undefined;
+            window.AudioWorklet = undefined;
+            if (window.BaseAudioContext && BaseAudioContext.prototype) {
+              Object.defineProperty(BaseAudioContext.prototype, "audioWorklet", {
+                get: function () { return undefined; },
+                configurable: true
+              });
+            }
+          } catch (e) {}
+        }
+      })();
+
+      (function () {
+        var MIRRORS = [
+          "https://cdn.jsdelivr.net/gh/AlexBoops/GWYF-port@main/",
+          "https://fastly.jsdelivr.net/gh/AlexBoops/GWYF-port@main/",
+          "https://rawcdn.githack.com/AlexBoops/GWYF-port/main/",
+          "https://raw.githubusercontent.com/AlexBoops/GWYF-port/main/"
+        ];
+
+        var DATA_PARTS = 8;
+        var WASM_PARTS = 2;
+        var BANK_PARTS = 4;
+
+        var mergedUrls = {};
+
+        var nativeFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+          var url = typeof input === "string" ? input : (input && input.url ? input.url : "");
+          if (/\/Master\.bank(?:\?.*)?$/i.test(url) && mergedUrls.masterBank) {
+            return nativeFetch(mergedUrls.masterBank, init);
+          }
+          return nativeFetch(input, init);
+        };
+
+        var nativeXhrOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          if (typeof url === "string" && /\/Master\.bank(?:\?.*)?$/i.test(url) && mergedUrls.masterBank) {
+            arguments[1] = mergedUrls.masterBank;
+          }
+          return nativeXhrOpen.apply(this, arguments);
+        };
+
+        var canvas = document.getElementById("unity-canvas");
+        var overlay = document.getElementById("loading-overlay");
+        var fillEl = document.getElementById("loading-fill");
+        var statusEl = document.getElementById("loading-status");
+        var warningBanner = document.getElementById("unity-warning");
+        var fsBtn = document.getElementById("fs-btn");
+        var abBtn = document.getElementById("ab-btn");
+
+        function syncCanvasSize() {
+          var dpr = window.devicePixelRatio || 1;
+          canvas.width = Math.floor(window.innerWidth * dpr);
+          canvas.height = Math.floor(window.innerHeight * dpr);
+        }
+        syncCanvasSize();
+        window.addEventListener("resize", syncCanvasSize);
+
+        function setStatus(msg) {
+          if (statusEl) statusEl.textContent = msg;
+        }
+        function setProgress(pct) {
+          if (fillEl) fillEl.style.width = Math.max(0, Math.min(100, pct)) + "%";
+        }
+        function pad4(n) {
+          return String(n).padStart(4, "0");
+        }
+
+        function unityShowBanner(msg, type) {
+          var div = document.createElement("div");
+          div.innerHTML = msg;
+          div.style.padding = "8px 12px";
+          div.style.background = type === "error" ? "#dc2626" : (type === "warning" ? "#ca8a04" : "#2563eb");
+          warningBanner.appendChild(div);
+          warningBanner.style.display = "block";
+          if (type !== "error") {
+            setTimeout(function () {
+              div.remove();
+              warningBanner.style.display = warningBanner.children.length ? "block" : "none";
+            }, 5000);
+          }
+        }
+
+        abBtn.addEventListener("click", function () {
+          var win = window.open("about:blank", "_blank");
+          if (!win || win.closed) return;
+          var clone = document.documentElement.cloneNode(true);
+          var btn = clone.querySelector("#ab-btn");
+          if (btn) btn.remove();
+          win.document.open();
+          win.document.write("<!DOCTYPE html>\n" + clone.outerHTML);
+          win.document.close();
+        });
+
+        async function fetchWithFailover(relPath) {
+          var lastErr;
+          for (var i = 0; i < MIRRORS.length; i++) {
+            try {
+              var res = await nativeFetch(MIRRORS[i] + relPath);
+              if (!res.ok) throw new Error("HTTP " + res.status);
+              return await res.arrayBuffer();
+            } catch (err) {
+              lastErr = err;
+            }
+          }
+          throw lastErr || new Error("All mirrors failed for " + relPath);
+        }
+
+        async function fetchSplitAsset(prefix, count, mimeType, onChunk) {
+          var buffers = [];
+          for (var i = 1; i <= count; i++) {
+            var partPath = prefix + ".part" + pad4(i);
+            var buf = await fetchWithFailover(partPath);
+            buffers.push(buf);
+            if (onChunk) onChunk(i, count);
+          }
+          return URL.createObjectURL(new Blob(buffers, { type: mimeType }));
+        }
+
+        function loadScriptDirect(relPath, idx, optional) {
+          return new Promise(function (resolve, reject) {
+            if (idx >= MIRRORS.length) {
+              return optional ? resolve() : reject(new Error("All mirrors failed for " + relPath));
+            }
+            var s = document.createElement("script");
+            s.src = MIRRORS[idx] + relPath;
+            s.onload = resolve;
+            s.onerror = function () {
+              s.remove();
+              loadScriptDirect(relPath, idx + 1, optional).then(resolve, reject);
+            };
+            document.head.appendChild(s);
+          });
+        }
+
+        async function boot() {
+          try {
+            var totalParts = DATA_PARTS + WASM_PARTS + BANK_PARTS;
+            var doneParts = 0;
+
+            setStatus("Loading WebGL loader…");
+            await loadScriptDirect("TemplateData/canvas-size.js", 0, true);
+            await loadScriptDirect("Build/GWYF-Web.loader.js", 0, false);
+
+            setStatus("Downloading data (0/" + DATA_PARTS + ")…");
+            var dataUrl = await fetchSplitAsset(
+              "Build/GWYF-Web.data.unityweb",
+              DATA_PARTS,
+              "application/octet-stream",
+              function (i) {
+                doneParts++;
+                setProgress((doneParts / totalParts) * 55);
+                setStatus("Downloading data (" + i + "/" + DATA_PARTS + ")…");
+              }
+            );
+
+            setStatus("Downloading WASM (0/" + WASM_PARTS + ")…");
+            var codeUrl = await fetchSplitAsset(
+              "Build/GWYF-Web.wasm.unityweb",
+              WASM_PARTS,
+              "application/wasm",
+              function (i) {
+                doneParts++;
+                setProgress((doneParts / totalParts) * 55);
+                setStatus("Downloading WASM (" + i + "/" + WASM_PARTS + ")…");
+              }
+            );
+
+            setStatus("Downloading audio bank (0/" + BANK_PARTS + ")…");
+            mergedUrls.masterBank = await fetchSplitAsset(
+              "StreamingAssets/Master.bank",
+              BANK_PARTS,
+              "application/octet-stream",
+              function (i) {
+                doneParts++;
+                setProgress((doneParts / totalParts) * 55);
+                setStatus("Downloading audio bank (" + i + "/" + BANK_PARTS + ")…");
+              }
+            );
+
+            setStatus("Starting Unity…");
+            var unityInstance = await createUnityInstance(canvas, {
+              arguments: [],
+              dataUrl: dataUrl,
+              frameworkUrl: MIRRORS[0] + "Build/GWYF-Web.framework.js.unityweb",
+              codeUrl: codeUrl,
+              streamingAssetsUrl: MIRRORS[0] + "StreamingAssets",
+              companyName: "DefaultCompany",
+              productName: "ExportedProject",
+              productVersion: "1.0",
+              matchWebGLToCanvasSize: true,
+              devicePixelRatio: window.devicePixelRatio || 1,
+              showBanner: unityShowBanner
+            }, function (progress) {
+              setProgress(55 + progress * 45);
+              setStatus("Initializing engine… " + Math.round(progress * 100) + "%");
+            });
+
+            window.unityInstance = unityInstance;
+            overlay.remove();
+            syncCanvasSize();
+            fsBtn.style.display = "inline-block";
+            fsBtn.onclick = function () {
+              unityInstance.SetFullscreen(1);
+            };
+            canvas.focus();
+          } catch (err) {
+            setStatus("Failed to start: " + (err && err.message ? err.message : err));
+            unityShowBanner(String(err), "error");
+          }
+        }
+
+        boot();
+      })();
+    </script>
+  </body>
+</html>
